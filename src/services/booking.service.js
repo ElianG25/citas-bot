@@ -1,6 +1,7 @@
 const dayjs = require('dayjs');
 const { getSheet, appendSheet, replaceSheet } = require('./sheets.service');
 const { generateSlots, filterAvailableSlots } = require('../utils/slots.util');
+const { deleteCalendarEvent } = require('./calendar.service');
 const { createCalendarEvent } = require('./calendar.service');
 
 // ======================================================
@@ -75,6 +76,7 @@ async function createBooking({ servicio, fecha, hora, nombre, chatId }) {
 
     const id = Date.now();
 
+
     const eventId = await createCalendarEvent({
         servicio,
         fecha,
@@ -83,15 +85,33 @@ async function createBooking({ servicio, fecha, hora, nombre, chatId }) {
         duracion: servicio.duracion
     });
 
-    await appendSheet('Citas!A2:H', [
+    const bookings = await getBookingsByDate(fecha);
+
+    const isTaken = bookings.some(b => {
+        const startA = dayjs(`${fecha} ${hora}`);
+        const endA = startA.add(servicio.duracion, 'minute');
+
+        const startB = dayjs(`${b.fecha} ${b.hora}`);
+        const endB = startB.add(b.duracion, 'minute');
+
+        return startA.isBefore(endB) && endA.isAfter(startB);
+    });
+
+    if (isTaken) {
+        const err = new Error('SLOT_TAKEN');
+        throw err;
+    }
+
+    await appendSheet('Citas!A2:I', [
         id,                 // 0
         chatId,             // 1
         nombre,             // 2
         fecha,              // 3
         hora,               // 4
         servicio.nombre,    // 5
-        eventId,            // 6 ✅
-        servicio.duracion   // 7 ✅
+        eventId,            // 6 
+        servicio.duracion,  // 7
+        '0'                 // 8
     ]);
 
     return {
@@ -102,7 +122,8 @@ async function createBooking({ servicio, fecha, hora, nombre, chatId }) {
         hora,
         servicio: servicio.nombre,
         eventId,
-        duracion: servicio.duracion
+        duracion: servicio.duracion,
+        reminderSent: '0'
     };
 }
 
@@ -165,8 +186,8 @@ async function getBookingById(id) {
         fecha: r[3],
         hora: r[4],
         servicio: r[5],
-        duracion: parseInt(r[6]),
-        eventId: r[7]
+        eventId: r[6],
+        duracion: parseInt(r[7])
     };
 }
 
@@ -174,7 +195,7 @@ async function getBookingById(id) {
 // ✏️ ACTUALIZAR SOLO UNA FILA (PRO)
 // ======================================================
 async function updateBookingRow(booking) {
-    const range = `Citas!A${booking.rowIndex}:H${booking.rowIndex}`;
+    const range = `Citas!A${booking.rowIndex}:I${booking.rowIndex}`;
 
     await replaceSheet(range, [[
         booking.id,
@@ -183,8 +204,9 @@ async function updateBookingRow(booking) {
         booking.fecha,
         booking.hora,
         booking.servicio,
+        booking.eventId,
         booking.duracion,
-        booking.eventId
+        booking.reminderSent || '0'
     ]]);
 }
 
@@ -195,10 +217,19 @@ async function cancelBooking(id) {
     const booking = await getBookingById(id);
     if (!booking) return null;
 
-    // puedes luego usar esto para métricas
-    booking.estado = 'cancelado';
+    if (booking.eventId && booking.eventId.length > 10) {
+        try {
+            await deleteCalendarEvent(booking.eventId);
+        } catch (err) {
+            console.error('Error borrando evento:', err.message);
+        }
+    }
 
-    await updateBookingRow(booking);
+    const rows = await getSheet('Citas!A2:I');
+
+    const filtered = rows.filter(r => String(r[0]) !== String(id));
+
+    await replaceSheet('Citas!A2:I', filtered);
 
     return booking;
 }

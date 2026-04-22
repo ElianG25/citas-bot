@@ -1,7 +1,6 @@
 const express = require('express');
 const config = require('./config/app.config');
 const { startReminder } = require('./services/reminder.service');
-
 const bot = require('./controllers/bot.controller');
 
 const app = express();

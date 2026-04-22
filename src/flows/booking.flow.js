@@ -11,19 +11,22 @@ const {
     updateBookingRow,
     cancelBooking
 } = require('../services/booking.service');
-
+const { notifyAdmin } = require('../utils/notify.util');
 const { updateCalendarEvent } = require('../services/calendar.service');
 const dayjs = require('dayjs');
 const { formatHour12, formatDatePretty, parseHourTo24 } = require('../utils/slots.util');
 
-// 🔥 NECESARIO
+// ===== MENU PRINCIPAL =====
 async function showMainMenu(bot, chatId) {
-    const config = await getConfig();
+    try {
+        const config = await getConfig();
 
-    await bot.sendMessage(chatId, `
+        const nombre = config?.nombre_negocio || 'Nuestro negocio';
+
+        await bot.sendMessage(chatId, `
 🏠 <b>Menú principal</b>
 
-👋 Bienvenido a <b>${config.nombre_negocio}</b>
+👋 Bienvenido a <b>${nombre}</b>
 
 1️⃣ Agendar cita  
 2️⃣ Ver servicios  
@@ -32,6 +35,19 @@ async function showMainMenu(bot, chatId) {
 
 ✍️ Escribe una opción
 `, { parse_mode: 'HTML' });
+
+    } catch (err) {
+        console.error('Error cargando menú:', err);
+
+        await bot.sendMessage(chatId, `
+🏠 <b>Menú principal</b>
+
+1️⃣ Agendar cita  
+2️⃣ Ver servicios  
+3️⃣ Mis citas  
+4️⃣ Hablar con humano
+`, { parse_mode: 'HTML' });
+    }
 }
 
 async function handleFlow(bot, msg) {
@@ -41,30 +57,44 @@ async function handleFlow(bot, msg) {
     if (!text) return;
 
     const user = getUser(chatId);
+
+    // 🔒 evitar doble ejecución
+    if (user.loading) return;
+
     const normalized = text.toLowerCase();
 
-    // ===== MENU =====
-    if (user.state === 'menu') {
+    try {
+        await updateUser(chatId, { loading: true });
 
-        if (!['1', '2', '3', '4'].includes(text)) {
+        // ===== COMANDO GLOBAL =====
+        if (normalized === 'menu' || text === '0') {
+            resetUser(chatId);
             await showMainMenu(bot, chatId);
             return;
         }
 
-        // ===== AGENDAR =====
-        if (text === '1') {
-            const services = await getServices();
+        // ===== MENU =====
+        if (user.state === 'menu') {
 
-            const list = services
-                .map(s => `• <b>${s.id}</b> — ${s.nombre} (${s.duracion} min) — <b>RD$${s.precio}</b>`)
-                .join('\n');
+            if (!['1', '2', '3', '4'].includes(text)) {
+                await showMainMenu(bot, chatId);
+                return;
+            }
 
-            await updateUser(chatId, {
-                state: 'servicio',
-                data: {}
-            });
+            // ===== AGENDAR =====
+            if (text === '1') {
+                const services = await getServices();
 
-            await bot.sendMessage(chatId, `
+                const list = services
+                    .map(s => `• <b>${s.id}</b> — ${s.nombre} (${s.duracion} min) — <b>RD$${s.precio}</b>`)
+                    .join('\n');
+
+                await updateUser(chatId, {
+                    state: 'servicio',
+                    data: {}
+                });
+
+                await bot.sendMessage(chatId, `
 💇 <b>Selecciona un servicio</b>
 
 ${list}
@@ -72,18 +102,18 @@ ${list}
 ✍️ <i>Responde con el número</i>
 `, { parse_mode: 'HTML' });
 
-            return;
-        }
+                return;
+            }
 
-        // ===== SERVICIOS =====
-        if (text === '2') {
-            const services = await getServices();
+            // ===== SERVICIOS =====
+            if (text === '2') {
+                const services = await getServices();
 
-            const list = services
-                .map(s => `• <b>${s.id}</b> — ${s.nombre} (${s.duracion} min) — <b>RD$${s.precio}</b>`)
-                .join('\n');
+                const list = services
+                    .map(s => `• <b>${s.id}</b> — ${s.nombre} (${s.duracion} min) — <b>RD$${s.precio}</b>`)
+                    .join('\n');
 
-            await bot.sendMessage(chatId, `
+                await bot.sendMessage(chatId, `
 💇 <b>Servicios disponibles</b>
 
 ${list}
@@ -91,35 +121,35 @@ ${list}
 (Escribe <b>menu</b> para volver)
 `, { parse_mode: 'HTML' });
 
-            return;
-        }
-
-        // ===== MIS CITAS =====
-        if (text === '3') {
-
-            const bookings = await getUserBookings(chatId);
-
-            if (!bookings.length) {
-                await bot.sendMessage(chatId, `
-📭 <b>No tienes citas registradas</b>
-`, { parse_mode: 'HTML' });
-
-                await showMainMenu(bot, chatId);
                 return;
             }
 
-            const list = bookings.map((b, i) =>
-                `<b>${i + 1}️⃣ ${b.servicio}</b>
+            // ===== MIS CITAS =====
+            if (text === '3') {
+
+                const bookings = await getUserBookings(chatId);
+
+                if (!bookings.length) {
+                    await bot.sendMessage(chatId, `
+📭 <b>No tienes citas registradas</b>
+`, { parse_mode: 'HTML' });
+
+                    await showMainMenu(bot, chatId);
+                    return;
+                }
+
+                const list = bookings.map((b, i) =>
+                    `<b>${i + 1}️⃣ ${b.servicio}</b>
 📅 ${formatDatePretty(b.fecha)}
 <b>⏰ ${formatHour12(b.hora)}</b>`
-            ).join('\n\n');
+                ).join('\n\n');
 
-            await updateUser(chatId, {
-                state: 'mis_citas',
-                data: { bookings }
-            });
+                await updateUser(chatId, {
+                    state: 'mis_citas',
+                    data: { bookings }
+                });
 
-            await bot.sendMessage(chatId, `
+                await bot.sendMessage(chatId, `
 📅 <b>Tus citas</b>
 
 ${list}
@@ -129,86 +159,303 @@ ${list}
 • o "menu" para salir
 `, { parse_mode: 'HTML' });
 
-            return;
+                return;
+            }
+
+            // ===== HUMANO =====
+            if (text === '4') {
+                await bot.sendMessage(chatId, `
+📞 Un humano te contactará pronto
+`, { parse_mode: 'HTML' });
+
+                return;
+            }
         }
 
-        // ===== HUMANO =====
-        if (text === '4') {
+        // ===== RECORDATORIO =====
+        else if (user.state === 'recordatorio_accion') {
+
+            const { bookingId } = user.data;
+
+            const booking = await getBookingById(bookingId);
+
+            if (!booking) {
+                await bot.sendMessage(chatId, '❌ Esta cita ya no existe');
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+                return;
+            }
+
+            // ✅ CONFIRMAR
+            if (text === '1') {
+
+                try {
+                    if (booking.eventId && booking.eventId.length > 10) {
+                        await updateCalendarEvent(booking.eventId, {
+                            colorId: '2',
+                            descripcion: `Cliente: ${booking.nombre} [CONFIRMADO] ✅`,
+                        });
+                    }
+
+                    await bot.sendMessage(chatId, `
+✅ <b>¡Cita confirmada!</b>
+
+📅 ${formatDatePretty(booking.fecha)}
+⏰ ${formatHour12(booking.hora)}
+
+Te esperamos 🙌
+`, { parse_mode: 'HTML' });
+
+                } catch (err) {
+                    console.error(err);
+                    await bot.sendMessage(chatId, '❌ Error confirmando cita');
+                }
+
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+                return;
+            }
+
+            // 🔁 REAGENDAR
+            if (text === '2') {
+
+                await updateUser(chatId, {
+                    state: 'reagendar_fecha',
+                    data: {
+                        bookingId: booking.id,
+                        servicio: {
+                            nombre: booking.servicio,
+                            duracion: booking.duracion
+                        },
+                        descripcion: `Cliente: ${booking.nombre} [REAGENDADO]`
+                    }
+                });
+
+                await bot.sendMessage(chatId, `
+🔁 <b>Reagendar cita</b>
+
+📅 Elige nuevo día:
+
+1️⃣ Hoy  
+2️⃣ Mañana  
+3️⃣ Pasado mañana  
+`, { parse_mode: 'HTML' });
+
+                return;
+            }
+
+            // ❌ CANCELAR
+            if (text === '3') {
+
+                try {
+                    await cancelBooking(bookingId);
+
+                    await bot.sendMessage(chatId, `
+❌ <b>Cita cancelada</b>
+
+📅 ${formatDatePretty(booking.fecha)}
+⏰ ${formatHour12(booking.hora)}
+
+Gracias por avisar 🙏
+`, { parse_mode: 'HTML' });
+
+                    const booking = await getBookingById(bookingId);
+
+                    await notifyAdmin(`
+❌ <b>CITA CANCELADA</b>
+
+👤 ${booking.nombre}
+💇 ${booking.servicio}
+📅 ${formatDatePretty(booking.fecha)}
+⏰ ${formatHour12(booking.hora)}
+`, { parse_mode: 'HTML' });
+
+                } catch (err) {
+                    console.error(err);
+                    await bot.sendMessage(chatId, '❌ Error cancelando cita');
+                }
+
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+                return;
+            }
+
             await bot.sendMessage(chatId, `
-📞 Un humano te contactará pronto
+❌ <b>Opción inválida</b>
+
+Responde con:
+1️⃣ Confirmar  
+2️⃣ Reagendar  
+3️⃣ Cancelar
 `, { parse_mode: 'HTML' });
 
             return;
         }
-    }
 
+        // ===== MIS CITAS =====
+        else if (user.state === 'mis_citas') {
 
-    // ===== MIS CITAS =====
-    else if (user.state === 'mis_citas') {
+            if (normalized === 'menu') {
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+                return;
+            }
 
-        const bookings = user.data.bookings || [];
-        const index = parseInt(text) - 1;
+            const bookings = user.data.bookings || [];
+            const index = parseInt(text) - 1;
 
-        if (normalized === 'menu') {
-            resetUser(chatId);
-            await showMainMenu(bot, chatId);
+            if (isNaN(index) || !bookings[index]) {
+                await bot.sendMessage(chatId, '❌ Selección inválida');
+                return;
+            }
+
+            const selected = bookings[index];
+
+            await updateUser(chatId, {
+                state: 'accion_cita',
+                data: { bookingId: selected.id }
+            });
+
+            await bot.sendMessage(chatId, `
+📌 <b>Cita seleccionada</b>
+
+💇 ${selected.servicio}
+📅 ${formatDatePretty(selected.fecha)}
+⏰ ${formatHour12(selected.hora)}
+
+¿Qué deseas hacer?
+
+1️⃣ Cancelar
+2️⃣ Reagendar
+`, { parse_mode: 'HTML' });
+
             return;
         }
 
-        if (isNaN(index) || !bookings[index]) {
-            await bot.sendMessage(chatId, '❌ Selección inválida');
-            return;
-        }
 
-        const selected = bookings[index];
+        // ===== ACCION CITA =====
+        else if (user.state === 'accion_cita') {
 
-        await updateUser(chatId, {
-            state: 'accion_cita',
-            data: { bookingId: selected.id }
-        });
+            if (normalized === 'menu') {
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+                return;
+            }
 
-        await bot.sendMessage(chatId, `
-    📌 <b>Cita seleccionada</b>
+            const { bookingId } = user.data;
+            const booking = await getBookingById(bookingId);
 
-    💇 ${selected.servicio}
-    📅 ${formatDatePretty(selected.fecha)}
-    ⏰ ${formatHour12(selected.hora)}
+            if (!booking) {
+                await bot.sendMessage(chatId, '❌ Cita no encontrada');
+                resetUser(chatId);
+                return;
+            }
 
-    ¿Qué deseas hacer?
+            // ===== CANCELAR (CONFIRMACION) =====
+            if (text === '1') {
 
-    1️⃣ Cancelar
-    2️⃣ Reagendar
-    `, { parse_mode: 'HTML' });
-
-        return;
-    }
-
-
-    // ===== ACCION CITA =====
-    else if (user.state === 'accion_cita') {
-
-        const { bookingId } = user.data;
-
-        const booking = await getBookingById(bookingId);
-
-        if (!booking) {
-            await bot.sendMessage(chatId, '❌ Cita no encontrada');
-            resetUser(chatId);
-            return;
-        }
-
-        // ===== CANCELAR =====
-        if (text === '1') {
-
-            try {
-                await cancelBooking(booking);
+                await updateUser(chatId, {
+                    state: 'confirmar_cancelacion',
+                    data: { bookingId }
+                });
 
                 await bot.sendMessage(chatId, `
-    ❌ <b>Cita cancelada correctamente</b>
-    `, { parse_mode: 'HTML' });
+⚠️ <b>Vas a cancelar esta cita</b>
+
+💇 ${booking.servicio}
+📅 ${formatDatePretty(booking.fecha)}
+⏰ ${formatHour12(booking.hora)}
+
+Esta acción no se puede deshacer.
+
+1️⃣ Sí, cancelar  
+2️⃣ No
+`, { parse_mode: 'HTML' });
+
+                return;
+            }
+
+            // ===== REAGENDAR =====
+            if (text === '2') {
+
+                await updateUser(chatId, {
+                    state: 'reagendar_fecha',
+                    data: {
+                        bookingId: booking.id,
+                        servicio: {
+                            nombre: booking.servicio,
+                            duracion: booking.duracion
+                        }
+                    }
+                });
+
+                await bot.sendMessage(chatId, `
+🔁 <b>Reagendar cita</b>
+
+📅 Elige nuevo día:
+
+1️⃣ Hoy  
+2️⃣ Mañana  
+3️⃣ Pasado mañana  
+`, { parse_mode: 'HTML' });
+
+                return;
+            }
+
+            await bot.sendMessage(chatId, '❌ Opción inválida');
+            return;
+        }
+
+
+        // ===== CONFIRMAR CANCELACION =====
+        else if (user.state === 'confirmar_cancelacion') {
+
+            if (normalized === 'menu') {
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+                return;
+            }
+
+            const { bookingId } = user.data;
+
+            if (text === '2') {
+                await bot.sendMessage(chatId, `
+👍 <b>Cancelación abortada</b>
+
+Tu cita sigue activa
+`, { parse_mode: 'HTML' });
 
                 resetUser(chatId);
                 await showMainMenu(bot, chatId);
+                return;
+            }
+
+            if (text !== '1') {
+                await bot.sendMessage(chatId, '❌ Opción inválida\n\n1️⃣ Sí\n2️⃣ No');
+                return;
+            }
+
+            try {
+                const booking = await cancelBooking(bookingId);
+
+                await bot.sendMessage(chatId, `
+❌ <b>Cita cancelada correctamente</b>
+
+💇 ${booking.servicio}
+📅 ${formatDatePretty(booking.fecha)}
+⏰ ${formatHour12(booking.hora)}
+`, { parse_mode: 'HTML' });
+
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+                await notifyAdmin(bot, `
+❌ <b>CITA CANCELADA</b>
+
+👤 ${booking.nombre}
+💇 ${booking.servicio}
+📅 ${formatDatePretty(booking.fecha)}
+⏰ ${formatHour12(booking.hora)}
+`, { parse_mode: 'HTML' });
 
             } catch (err) {
                 console.error(err);
@@ -218,410 +465,543 @@ ${list}
             return;
         }
 
-        // ===== REAGENDAR =====
-        if (text === '2') {
+
+        // ===== REAGENDAR FECHA =====
+        else if (user.state === 'reagendar_fecha') {
+
+            if (normalized === 'menu') {
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+                return;
+            }
+
+            let fecha;
+
+            if (text === '1') fecha = dayjs().format('YYYY-MM-DD');
+            else if (text === '2') fecha = dayjs().add(1, 'day').format('YYYY-MM-DD');
+            else if (text === '3') fecha = dayjs().add(2, 'day').format('YYYY-MM-DD');
+            else {
+                await bot.sendMessage(chatId, '❌ Opción inválida');
+                return;
+            }
+
+            const config = await getConfig();
+
+            let slots = await getAvailableSlots(
+                fecha,
+                config,
+                user.data.servicio
+            );
+
+            if (fecha === dayjs().format('YYYY-MM-DD')) {
+                const now = dayjs();
+
+                slots = slots.filter(slot => {
+                    const slotTime = dayjs(`${fecha} ${slot}`);
+                    return slotTime.isAfter(now);
+                });
+            }
+
+            if (!slots.length) {
+                await bot.sendMessage(chatId, `
+😔 <b>No hay horarios disponibles ese día</b>
+
+Prueba otro:
+
+1️⃣ Mañana  
+2️⃣ Pasado mañana  
+
+(Escribe <b>menu</b> para salir)
+`, { parse_mode: 'HTML' });
+
+                return;
+            }
 
             await updateUser(chatId, {
-                state: 'reagendar_fecha',
-                data: {
-                    bookingId: booking.id,
-                    servicio: {
-                        nombre: booking.servicio,
-                        duracion: booking.duracion
-                    }
-                }
+                state: 'reagendar_hora',
+                data: { ...user.data, fecha, slots }
             });
 
             await bot.sendMessage(chatId, `
-    🔁 <b>Reagendar cita</b>
-
-    📅 Elige nuevo día:
-
-    1️⃣ Hoy  
-    2️⃣ Mañana  
-    3️⃣ Pasado mañana  
-    `, { parse_mode: 'HTML' });
-
-            return;
-        }
-
-        await bot.sendMessage(chatId, '❌ Opción inválida');
-        return;
-    }
-
-
-    // ===== REAGENDAR FECHA =====
-    else if (user.state === 'reagendar_fecha') {
-
-        let fecha;
-
-        if (text === '1') fecha = dayjs().format('YYYY-MM-DD');
-        else if (text === '2') fecha = dayjs().add(1, 'day').format('YYYY-MM-DD');
-        else if (text === '3') fecha = dayjs().add(2, 'day').format('YYYY-MM-DD');
-        else {
-            await bot.sendMessage(chatId, '❌ Opción inválida');
-            return;
-        }
-
-        const config = await getConfig();
-
-        let slots = await getAvailableSlots(
-            fecha,
-            config,
-            user.data.servicio
-        );
-
-        // 🔥 FILTRO HORAS PASADAS (IGUAL QUE AGENDAR)
-        if (fecha === dayjs().format('YYYY-MM-DD')) {
-            const now = dayjs();
-
-            slots = slots.filter(slot => {
-                const slotTime = dayjs(`${fecha} ${slot}`);
-                return slotTime.isAfter(now);
-            });
-        }
-
-        if (!slots.length) {
-            await bot.sendMessage(chatId, `
-😔 <b>No hay disponibilidad</b>
-
-Intenta otro día 🙏
-`, { parse_mode: 'HTML' });
-            return;
-        }
-
-        await updateUser(chatId, {
-            state: 'reagendar_hora',
-            data: { ...user.data, fecha, slots }
-        });
-
-        await bot.sendMessage(chatId, `
 📅 ${formatDatePretty(fecha)}
 
 ⏰ Horarios disponibles:
 
 ${slots.map(s => `• ${formatHour12(s)}`).join('\n')}
+
+✍️ <i>Ej: 2:30 PM</i>
 `, { parse_mode: 'HTML' });
 
-        return;
-    }
-
-
-    // ===== REAGENDAR HORA =====
-    else if (user.state === 'reagendar_hora') {
-
-        const slots = user.data.slots || [];
-        const parsed = parseHourTo24(text);
-
-        if (!parsed || !slots.includes(parsed)) {
-            await bot.sendMessage(chatId, '❌ Hora inválida');
             return;
         }
 
-        const { bookingId } = user.data;
+        // ===== REAGENDAR HORA =====
+        else if (user.state === 'reagendar_hora') {
 
-        const booking = await getBookingById(bookingId);
+            if (normalized === 'menu') {
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+                return;
+            }
 
-        if (!booking || !booking.rowIndex) {
-            await bot.sendMessage(chatId, '❌ Esta cita ya no existe');
-            resetUser(chatId);
+            const slots = user.data.slots || [];
+            const parsed = parseHourTo24(text);
+
+            if (!parsed || !slots.includes(parsed)) {
+                await bot.sendMessage(chatId, `
+❌ <b>Hora inválida</b>
+
+${slots.map(s => `• ${formatHour12(s)}`).join('\n')}
+
+✍️ <i>Ej: 2:30 PM</i>
+`, { parse_mode: 'HTML' });
+                return;
+            }
+
+            // 🔥 PASA A CONFIRMACION (tu lógica actual)
+            await updateUser(chatId, {
+                state: 'confirmar_reagendar',
+                data: {
+                    ...user.data,
+                    nuevaHora: parsed
+                }
+            });
+
+            await bot.sendMessage(chatId, `
+⚠️ <b>Vas a mover tu cita</b>
+
+📅 ${formatDatePretty(user.data.fecha)}
+⏰ ${formatHour12(parsed)}
+
+¿Todo correcto?
+
+1️⃣ Sí  
+2️⃣ No
+`, { parse_mode: 'HTML' });
+
             return;
         }
 
-        try {
 
-            const nuevaFecha = user.data.fecha;
-            const nuevaHora = parsed;
+        // ===== CONFIRMAR REAGENDAR =====
+        else if (user.state === 'confirmar_reagendar') {
 
-            // 🔥 1. ACTUALIZAR CALENDAR (solo si existe eventId válido)
-            if (booking.eventId && booking.eventId.length > 10) {
-                await updateCalendarEvent(booking.eventId, {
-                    servicio: {
-                        nombre: booking.servicio,
-                        duracion: booking.duracion
-                    },
-                    fecha: nuevaFecha,
-                    hora: nuevaHora,
-                    nombre: booking.nombre
+            const { bookingId, fecha, nuevaHora } = user.data;
+
+            if (text === '2') {
+                await bot.sendMessage(chatId, '❌ Reagendamiento cancelado');
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+                return;
+            }
+
+            if (text !== '1') {
+                await bot.sendMessage(chatId, '❌ Opción inválida\n\n1️⃣ Confirmar\n2️⃣ Cancelar');
+                return;
+            }
+
+            const booking = await getBookingById(bookingId);
+
+            if (!booking) {
+                await bot.sendMessage(chatId, '❌ Esta cita ya no existe');
+                resetUser(chatId);
+                return;
+            }
+
+            try {
+
+                let eventId = booking.eventId;
+
+                // 🔥 sanitizar eventId
+                if (!eventId || eventId.length < 10) {
+                    eventId = null;
+                }
+
+                // 🔁 intentar actualizar evento existente
+                if (eventId) {
+                    try {
+                        await updateCalendarEvent(eventId, {
+                            servicio: {
+                                nombre: booking.servicio,
+                                duracion: booking.duracion
+                            },
+                            fecha,
+                            hora: nuevaHora,
+                            nombre: booking.nombre
+                        });
+                    } catch (err) {
+
+                        // 🔥 si no existe → recrear
+                        if (err.code === 404) {
+
+                            const newEventId = await createCalendarEvent({
+                                servicio: {
+                                    nombre: booking.servicio,
+                                    duracion: booking.duracion
+                                },
+                                fecha,
+                                hora: nuevaHora,
+                                nombre: booking.nombre
+                            });
+
+                            eventId = newEventId;
+                        } else {
+                            throw err;
+                        }
+                    }
+                } else {
+                    // 🔥 no había eventId → crear nuevo
+                    const newEventId = await createCalendarEvent({
+                        servicio: {
+                            nombre: booking.servicio,
+                            duracion: booking.duracion
+                        },
+                        fecha,
+                        hora: nuevaHora,
+                        nombre: booking.nombre
+                    });
+
+                    eventId = newEventId;
+                }
+
+                // 🔄 actualizar booking
+                booking.fecha = fecha;
+                booking.hora = nuevaHora;
+                booking.eventId = eventId;
+                booking.reminderSent = '0';
+
+                await updateBookingRow(booking);
+
+                await bot.sendMessage(chatId, `
+✅ <b>Cita reagendada correctamente</b>
+
+📅 ${formatDatePretty(fecha)}
+⏰ ${formatHour12(nuevaHora)}
+
+Te esperamos 👋
+`, { parse_mode: 'HTML' });
+
+                await notifyAdmin(bot, `
+🔁 <b>CAMBIO DE CITA</b>
+
+👤 <b>${booking.nombre}</b>
+💇 ${booking.servicio}
+
+📅 nueva: <b>${formatDatePretty(fecha)}</b>
+⏰ nueva: <b>${formatHour12(nuevaHora)}</b>
+`, { parse_mode: 'HTML' });
+
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+
+            } catch (err) {
+                console.error(err);
+                await bot.sendMessage(chatId, '❌ Error reagendando');
+            }
+
+            return;
+        }
+
+
+        // ===== SERVICIO =====
+        else if (user.state === 'servicio') {
+
+            const services = await getServices();
+            const selected = services.find(s => String(s.id) === String(text));
+
+            if (!selected) {
+                await bot.sendMessage(chatId, `
+❌ <b>Servicio inválido</b>
+
+Intenta nuevamente
+`, { parse_mode: 'HTML' });
+                return;
+            }
+
+            await updateUser(chatId, {
+                state: 'fecha',
+                data: { servicio: selected }
+            });
+
+            await bot.sendMessage(chatId, `
+✅ <b>${selected.nombre}</b>
+
+📅 <b>Selecciona el día</b>
+
+1️⃣ Hoy  
+2️⃣ Mañana  
+3️⃣ Pasado mañana  
+`, { parse_mode: 'HTML' });
+
+            return;
+        }
+
+
+        // ===== FECHA =====
+        else if (user.state === 'fecha') {
+
+            let fecha;
+
+            if (text === '1') fecha = dayjs().format('YYYY-MM-DD');
+            else if (text === '2') fecha = dayjs().add(1, 'day').format('YYYY-MM-DD');
+            else if (text === '3') fecha = dayjs().add(2, 'day').format('YYYY-MM-DD');
+            else {
+                await bot.sendMessage(chatId, `
+❌ <b>Opción inválida</b>
+
+1️⃣ Hoy  
+2️⃣ Mañana  
+3️⃣ Pasado mañana
+`, { parse_mode: 'HTML' });
+                return;
+            }
+
+            const config = await getConfig();
+
+            let slots = await getAvailableSlots(
+                fecha,
+                config,
+                user.data.servicio
+            );
+
+            if (fecha === dayjs().format('YYYY-MM-DD')) {
+                const now = dayjs();
+
+                slots = slots.filter(slot => {
+                    const slotTime = dayjs(`${fecha} ${slot}`);
+                    return slotTime.isAfter(now);
                 });
             }
 
-            // 🔥 2. ACTUALIZAR SHEETS (solo fecha y hora)
-            await updateBookingRow({
-                ...booking, // 👈 mantiene todo igual
-                fecha: nuevaFecha,
-                hora: nuevaHora,
-                chatId: booking.chatId || booking.chat_id // 👈 blindaje por si no has unificado
+            if (!slots.length) {
+                await bot.sendMessage(chatId, `
+😔 <b>No hay disponibilidad</b>
+
+Intenta otro día 🙏
+`, { parse_mode: 'HTML' });
+                return;
+            }
+
+            await updateUser(chatId, {
+                state: 'hora',
+                data: { ...user.data, fecha, slots }
             });
 
             await bot.sendMessage(chatId, `
-🔁 <b>Cita reagendada correctamente</b>
+📅 <b>${formatDatePretty(fecha)}</b>
 
-📅 ${formatDatePretty(nuevaFecha)}
-⏰ ${formatHour12(nuevaHora)}
+⏰ <b>Horarios disponibles</b>
+
+${slots.map(s => `• ${formatHour12(s)}`).join('\n')}
+
+✍️ <i>Ej: 2:30 PM</i>
 `, { parse_mode: 'HTML' });
 
-            resetUser(chatId);
-            await showMainMenu(bot, chatId);
-
-        } catch (err) {
-            console.error(err);
-            await bot.sendMessage(chatId, '❌ Error reagendando');
-        }
-
-        return;
-    }
-
-
-    // ===== SERVICIO =====
-    else if (user.state === 'servicio') {
-
-        const services = await getServices();
-        const selected = services.find(s => s.id == text);
-
-        if (!selected) {
-            await bot.sendMessage(chatId, `
-    ❌ <b>Servicio inválido</b>
-
-    Intenta nuevamente
-    `, { parse_mode: 'HTML' });
             return;
         }
 
-        await updateUser(chatId, {
-            state: 'fecha',
-            data: { servicio: selected }
-        });
 
-        await bot.sendMessage(chatId, `
-    ✅ <b>${selected.nombre}</b>
+        // ===== HORA =====
+        else if (user.state === 'hora') {
 
-    📅 <b>Selecciona el día</b>
+            const slots = user.data.slots || [];
+            const parsed = parseHourTo24(text);
 
-    1️⃣ Hoy  
-    2️⃣ Mañana  
-    3️⃣ Pasado mañana  
-    `, { parse_mode: 'HTML' });
+            if (!parsed || !slots.includes(parsed)) {
+                await bot.sendMessage(chatId, `
+❌ <b>Hora inválida</b>
 
-        return;
-    }
+${slots.map(s => `• ${formatHour12(s)}`).join('\n')}
+`, { parse_mode: 'HTML' });
+                return;
+            }
 
-    // ===== FECHA =====
-    else if (user.state === 'fecha') {
+            const client = await getClient(chatId);
 
-        let fecha;
+            const updatedData = {
+                ...user.data,
+                hora: parsed,
+                nombre: client?.nombre
+            };
 
-        if (text === '1') fecha = dayjs().format('YYYY-MM-DD');
-        else if (text === '2') fecha = dayjs().add(1, 'day').format('YYYY-MM-DD');
-        else if (text === '3') fecha = dayjs().add(2, 'day').format('YYYY-MM-DD');
-        else {
-            await bot.sendMessage(chatId, `
-    ❌ <b>Opción inválida</b>
+            if (client?.nombre) {
 
-    1️⃣ Hoy  
-    2️⃣ Mañana  
-    3️⃣ Pasado mañana
-    `, { parse_mode: 'HTML' });
-            return;
-        }
+                await updateUser(chatId, {
+                    state: 'confirmacion',
+                    data: updatedData
+                });
 
-        const config = await getConfig();
+                const { servicio, fecha } = updatedData;
 
-        let slots = await getAvailableSlots(
-            fecha,
-            config,
-            user.data.servicio
-        );
+                await bot.sendMessage(chatId, `
+🧾 <b>Confirma tu cita</b>
 
-        // 🔥 FILTRO HORAS PASADAS
-        if (fecha === dayjs().format('YYYY-MM-DD')) {
-            const now = dayjs();
+💇 ${servicio.nombre} — RD$${servicio.precio}
+📅 ${formatDatePretty(fecha)}  
+⏰ ${formatHour12(parsed)}  
+👤 ${client.nombre}
 
-            slots = slots.filter(slot => {
-                const slotTime = dayjs(`${fecha} ${slot}`);
-                return slotTime.isAfter(now);
+✅ confirmar  
+❌ cancelar
+`, { parse_mode: 'HTML' });
+
+                return;
+            }
+
+            await updateUser(chatId, {
+                state: 'nombre',
+                data: updatedData
             });
-        }
 
-        if (!slots.length) {
             await bot.sendMessage(chatId, `
-    😔 <b>No hay disponibilidad</b>
+👤 <b>¿Cómo te llamas?</b>
+`, { parse_mode: 'HTML' });
 
-    Intenta otro día 🙏
-    `, { parse_mode: 'HTML' });
             return;
         }
 
-        await updateUser(chatId, {
-            state: 'hora',
-            data: { ...user.data, fecha, slots }
-        });
 
-        await bot.sendMessage(chatId, `
-    📅 <b>${formatDatePretty(fecha)}</b>
+        // ===== NOMBRE =====
+        else if (user.state === 'nombre') {
 
-    ⏰ <b>Horarios disponibles</b>
+            if (text.length < 2) {
+                await bot.sendMessage(chatId, '❌ Nombre inválido');
+                return;
+            }
 
-    ${slots.map(s => `• ${formatHour12(s)}`).join('\n')}
+            await saveClient(chatId, text);
 
-    ✍️ <i>Ej: 2:30 PM</i>
-    `, { parse_mode: 'HTML' });
-
-        return;
-    }
-
-    // ===== HORA =====
-    else if (user.state === 'hora') {
-
-        const slots = user.data.slots || [];
-        const parsed = parseHourTo24(text);
-
-        if (!parsed || !slots.includes(parsed)) {
-            await bot.sendMessage(chatId, `
-    ❌ <b>Hora inválida</b>
-
-    ${slots.map(s => `• ${formatHour12(s)}`).join('\n')}
-    `, { parse_mode: 'HTML' });
-            return;
-        }
-
-        const currentUser = getUser(chatId);
-        const client = await getClient(chatId);
-
-        const updatedData = {
-            ...currentUser.data,
-            hora: parsed,
-            nombre: client?.nombre
-        };
-
-        // ===== CLIENTE YA EXISTE =====
-        if (client?.nombre) {
+            const updatedData = {
+                ...user.data,
+                nombre: text
+            };
 
             await updateUser(chatId, {
                 state: 'confirmacion',
                 data: updatedData
             });
 
-            const { servicio, fecha } = updatedData;
+            const { servicio, fecha, hora } = updatedData;
 
             await bot.sendMessage(chatId, `
-    🧾 <b>Confirma tu cita</b>
+🧾 <b>Confirma tu cita</b>
 
-    💇 ${servicio.nombre} — RD$${servicio.precio}
-    📅 ${formatDatePretty(fecha)}  
-    ⏰ ${formatHour12(parsed)}  
-    👤 ${client.nombre}
+💇 ${servicio.nombre}  
+📅 ${formatDatePretty(fecha)}  
+⏰ ${formatHour12(hora)}  
+👤 ${text}
 
-    ✅ confirmar  
-    ❌ cancelar
-    `, { parse_mode: 'HTML' });
+✅ confirmar  
+❌ cancelar
+`, { parse_mode: 'HTML' });
 
             return;
         }
 
-        // ===== PEDIR NOMBRE =====
-        await updateUser(chatId, {
-            state: 'nombre',
-            data: updatedData
-        });
 
-        await bot.sendMessage(chatId, `
-    👤 <b>¿Cómo te llamas?</b>
-    `, { parse_mode: 'HTML' });
+        // ===== CONFIRMACION =====
+        else if (user.state === 'confirmacion') {
 
-        return;
-    }
+            if (normalized === 'confirmar') {
+                try {
 
-    // ===== NOMBRE =====
-    else if (user.state === 'nombre') {
+                    const slots = await getAvailableSlots(
+                        user.data.fecha,
+                        await getConfig(),
+                        user.data.servicio
+                    );
 
-        if (text.length < 2) {
-            await bot.sendMessage(chatId, '❌ Nombre inválido');
-            return;
-        }
+                    if (!slots.includes(user.data.hora)) {
+                        await bot.sendMessage(chatId, `
+                            ⚠️ <b>Ese horario ya no está disponible</b>
 
-        await saveClient(chatId, text);
+                            Elige otro 🙏
+                            `, { parse_mode: 'HTML' });
 
-        await updateUser(chatId, {
-            state: 'confirmacion',
-            data: { ...user.data, nombre: text }
-        });
+                        await updateUser(chatId, {
+                            state: 'fecha',
+                            data: user.data
+                        });
 
-        const { servicio, fecha, hora } = getUser(chatId).data;
+                        return;
+                    }
 
-        await bot.sendMessage(chatId, `
-    🧾 <b>Confirma tu cita</b>
-
-    💇 ${servicio.nombre}  
-    📅 ${formatDatePretty(fecha)}  
-    ⏰ ${formatHour12(hora)}  
-    👤 ${text}
-
-    ✅ confirmar  
-    ❌ cancelar
-    `, { parse_mode: 'HTML' });
-
-        return;
-    }
-
-    // ===== CONFIRMACION =====
-    else if (user.state === 'confirmacion') {
-
-        if (normalized === 'confirmar') {
-            try {
-
-                await createBooking({
-                    ...user.data,
-                    chatId
-                });
-
-                await bot.sendMessage(chatId, `
-    🎉 <b>¡Cita confirmada!</b>
-
-    Te esperamos 👋
-    `, { parse_mode: 'HTML' });
-
-                resetUser(chatId);
-            } catch (err) {
-
-                if (err.message === 'SLOT_TAKEN') {
-                    await bot.sendMessage(chatId, `
-    ⚠️ <b>Ese horario ya fue tomado</b>
-
-    Elige otro 🙏
-    `, { parse_mode: 'HTML' });
-
-                    await updateUser(chatId, {
-                        state: 'fecha',
-                        data: user.data
+                    await createBooking({
+                        ...user.data,
+                        chatId
                     });
-                } else {
-                    console.error(err);
-                    await bot.sendMessage(chatId, '❌ Error inesperado');
+
+                    await bot.sendMessage(chatId, `
+🎉 <b>¡Cita confirmada!</b>
+
+Te esperamos 👋
+`, { parse_mode: 'HTML' });
+
+                    resetUser(chatId);
+                    const { nombre, servicio, fecha, hora } = user.data;
+                    await notifyAdmin(bot, `
+🆕 <b>NUEVA CITA</b>
+
+👤 <b>${nombre}</b>
+💇 ${servicio.nombre}
+📅 ${formatDatePretty(fecha)}
+⏰ <b>${formatHour12(hora)}</b>
+`);
+                    await showMainMenu(bot, chatId);
+
+                } catch (err) {
+
+                    if (err.message === 'SLOT_TAKEN') {
+                        await bot.sendMessage(chatId, `
+⚠️ <b>Ese horario ya fue tomado</b>
+
+Elige otro 🙏
+`, { parse_mode: 'HTML' });
+
+                        await updateUser(chatId, {
+                            state: 'fecha',
+                            data: user.data
+                        });
+                    } else {
+                        console.error(err);
+                        await bot.sendMessage(chatId, '❌ Error inesperado');
+                    }
                 }
+
+                return;
             }
 
-            return;
-        }
+            if (normalized === 'cancelar') {
+                await bot.sendMessage(chatId, `
+❌ <b>Cita cancelada</b>
 
-        if (normalized === 'cancelar') {
+Puedes agendar otra cuando quieras 🙌
+`, { parse_mode: 'HTML' });
+
+                resetUser(chatId);
+                await showMainMenu(bot, chatId);
+                return;
+            }
+
             await bot.sendMessage(chatId, `
-    ❌ <b>Cita cancelada</b>
-    `, { parse_mode: 'HTML' });
+❌ Responde:
 
-            resetUser(chatId);
+confirmar / cancelar
+`, { parse_mode: 'HTML' });
+
             return;
         }
 
-        await bot.sendMessage(chatId, `
-    ❌ Responde:
+    } catch (err) {
+        console.error('FLOW ERROR:', err);
 
-    confirmar / cancelar
-    `, { parse_mode: 'HTML' });
+        await bot.sendMessage(chatId, '❌ Ocurrió un error inesperado');
 
-        return;
+        resetUser(chatId);
+    } finally {
+        await updateUser(chatId, { loading: false });
     }
 }
 
+// EXPORT CORRECTO
 module.exports = { handleFlow };
-

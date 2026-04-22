@@ -1,47 +1,85 @@
 const cron = require('node-cron');
 const dayjs = require('dayjs');
-const { getSheet } = require('./sheets.service');
+
+const { getSheet, replaceSheet } = require('../services/sheets.service');
+const { getConfig } = require('../services/booking.service');
+const { getUser, updateUser } = require('../models/user.model');
+
+const { formatDatePretty, formatHour12 } = require('../utils/slots.util');
 
 function startReminder(bot) {
 
-  // cada 5 minutos
-  cron.schedule('*/5 * * * *', async () => {
+    cron.schedule('*/5 * * * *', async () => {
+        try {
 
-    const rows = await getSheet('Citas!A2:F');
+            const rows = await getSheet('Citas!A2:I');
+            const config = await getConfig();
 
-    const now = dayjs();
+            const now = dayjs();
 
-    for (const r of rows) {
-      const [id, nombre, fecha, hora, servicio, eventId] = r;
+            for (let i = 0; i < rows.length; i++) {
 
-      const dateTime = dayjs(`${fecha} ${hora}`);
+                const r = rows[i];
 
-      const diff = dateTime.diff(now, 'minute');
+                const [
+                    id,
+                    chatId,
+                    nombre,
+                    fecha,
+                    hora,
+                    servicio,
+                    eventId,
+                    duracion,
+                    reminderSent
+                ] = r;
 
-      // 🔥 2 horas antes
-      if (diff <= 120 && diff > 115) {
+                const rowIndex = i + 2;
 
-        const chatId = await findChatIdByName(nombre); // luego lo mejoramos
+                // validación robusta
+                if (!chatId || !fecha || !hora || String(reminderSent) === '1') continue;
 
-        if (!chatId) continue;
+                const user = getUser(chatId);
 
-        await bot.sendMessage(chatId, `
-⏰ <b>Recordatorio de cita</b>
+                // no interrumpir flujo activo
+                if (!user || user.state !== 'menu') continue;
 
-💇 ${servicio}
-📅 ${fecha}
-⏰ ${hora}
+                const cita = dayjs(`${fecha} ${hora}`);
+                const diff = cita.diff(now, 'minute');
 
-¿Confirmas tu asistencia?
+                // ventana segura de envío
+                if (diff <= 120 && diff > 0) {
 
-✅ confirmar  
-❌ cancelar
+                    await bot.sendMessage(chatId, `
+⏰ <b>Recordatorio de tu cita</b>
+
+👋 Hola <b>${nombre}</b>, te escribimos de <b>${config.nombre_negocio}</b>
+
+💇 Servicio: <b>${servicio}</b>  
+📅 Fecha: ${formatDatePretty(fecha)}  
+⏰ Hora: ${formatHour12(hora)}
+
+¿Podrás asistir?
+
+1️⃣ Confirmar  
+2️⃣ Reagendar  
+3️⃣ Cancelar
 `, { parse_mode: 'HTML' });
 
-      }
-    }
+                    // conectar con flow
+                    await updateUser(chatId, {
+                        state: 'recordatorio_accion',
+                        data: { bookingId: id }
+                    });
 
-  });
+                    // marcar como enviado
+                    await replaceSheet(`Citas!I${rowIndex}`, [['1']]);
+                }
+            }
+
+        } catch (err) {
+            console.error('REMINDER ERROR:', err);
+        }
+    });
 }
 
 module.exports = { startReminder };

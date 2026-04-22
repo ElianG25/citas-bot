@@ -53,49 +53,64 @@ async function deleteCalendarEvent(eventId) {
     });
 }
 
-async function updateCalendarEvent(eventId, { servicio, fecha, hora, nombre }) {
+async function updateCalendarEvent(eventId, data = {}) {
+  try {
 
-    const start = `${fecha}T${hora}:00`;
-    const end = dayjs(start).add(servicio.duracion, 'minute').toISOString();
+    if (!eventId) return;
 
-    const event = {
-        summary: `${nombre} | ${servicio.nombre}`,
-        description: `Cliente: ${nombre} [REAGENDADO]`,
-        start: {
-            dateTime: start,
-            timeZone: 'America/Santo_Domingo'
-        },
-        end: {
-            dateTime: end,
-            timeZone: 'America/Santo_Domingo'
-        },
-        colorId: '5' // 🟡 amarillo
-    };
+    eventId = eventId.trim();
 
-    const res = await calendar.events.update({
-        auth,
-        calendarId: process.env.CALENDAR_ID,
-        eventId,
-        resource: event
+    const event = {};
+
+    // 🟢 CAMBIO DE FECHA / HORA
+    if (data.fecha && data.hora && data.servicio) {
+
+      const start = dayjs(`${data.fecha} ${data.hora}`);
+      const end = start.add(data.servicio.duracion, 'minute');
+
+      event.start = {
+        dateTime: start.format('YYYY-MM-DDTHH:mm:ss'),
+        timeZone: 'America/Santo_Domingo'
+      };
+
+      event.end = {
+        dateTime: end.format('YYYY-MM-DDTHH:mm:ss'),
+        timeZone: 'America/Santo_Domingo'
+      };
+
+      event.summary = `${data.nombre} | ${data.servicio.nombre}`;
+    }
+
+    // 🟢 CAMBIO DE COLOR
+    if (data.colorId) {
+      event.colorId = data.colorId;
+    }
+
+    // 🔥 NO enviar eventId dentro del resource
+    const res = await calendar.events.patch({
+      calendarId: CALENDAR_ID,
+      eventId,
+      resource: event
     });
 
     return res.data.id;
+
+  } catch (err) {
+
+    // ⚠️ evitar romper el flujo si el evento no existe
+    if (err.code === 404) {
+      console.warn(`⚠️ Evento no encontrado en Calendar: ${eventId}`);
+      return null;
+    }
+
+    console.error('Calendar update error:', err);
+    throw err;
+  }
 }
 
-// 🔄 cambiar a verde (confirmado)
-async function confirmEvent(eventId) {
-  await calendar.events.patch({
-    calendarId: CALENDAR_ID,
-    eventId,
-    resource: {
-      colorId: '2' // 🟢 verde
-    }
-  });
-}
 
 module.exports = {
   createCalendarEvent,
   deleteCalendarEvent,
-  updateCalendarEvent,
-  confirmEvent
+  updateCalendarEvent
 };
